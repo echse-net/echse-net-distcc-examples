@@ -1,0 +1,72 @@
+name: C/C++ Build with Echse-Net distcc (Debian 13 / GCC 14)
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify live cluster toolchain via API
+        run: |
+          chmod +x scripts/check-chains.sh
+          ./scripts/check-chains.sh --chain x86_64-linux-gnu --gcc 14
+
+      - name: Install WireGuard on host runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wireguard-tools
+
+      - name: Connect to Echse-Net WireGuard VPN
+        env:
+          WG_CONF: ${{ secrets.ECHSE_WG_CONF }}
+        run: |
+          sudo mkdir -p /etc/wireguard
+          printf "%s\n" "$WG_CONF" | sudo tee /etc/wireguard/wg0.conf > /dev/null
+          # Remove DNS directive if present to avoid overriding the CI runner resolver
+          sudo sed -i '/^DNS/d' /etc/wireguard/wg0.conf
+          sudo chmod 600 /etc/wireguard/wg0.conf
+          sudo wg-quick up wg0
+          sudo wg show
+
+      - name: Build inside Debian 13 (Trixie) container using Echse-Net distcc
+        # Matches the cluster's Debian 13 x86_64-linux-gnu toolchain (GCC 14, glibc 2.41, binutils 2.44)
+        env:
+          DISTCC_HOSTS: ${{ secrets.ECHSE_DISTCC_HOSTS }}
+          # Set DISTCC_FALLBACK=0 and DISTCC_VERBOSE=1 during initial testing
+          # to verify that jobs execute remotely on the cluster.
+          DISTCC_FALLBACK: "1"
+        run: |
+          docker run --rm --network=host \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            -e DISTCC_HOSTS \
+            -e DISTCC_FALLBACK \
+            debian:trixie bash -euo pipefail -c '
+              apt-get update && apt-get install -y --no-install-recommends \
+                build-essential \
+                cmake \
+                ninja-build \
+                distcc
+              x86_64-linux-gnu-gcc --version
+              distcc --show-hosts
+              cmake -S sample-project -B build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER=x86_64-linux-gnu-gcc \
+                -DCMAKE_CXX_COMPILER=x86_64-linux-gnu-g++ \
+                -DCMAKE_C_COMPILER_LAUNCHER=distcc \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=distcc
+              cmake --build build -j 16
+              ./build/echse_sample
+            '
+
+      - name: Disconnect WireGuard VPN
+        if: always()
+        run: sudo wg-quick down wg0 || true

@@ -1,0 +1,62 @@
+# GitLab CI example using a WireGuard VPN tunnel (Debian 13 / GCC 14)
+# Suitable for dynamic-IP cloud runners or Docker runners with NET_ADMIN capability.
+#
+# Matches the Echse-Net production toolchain:
+#   OS: Debian 13 | Arch: x86_64 | GCC 14 | glibc 2.41 | binutils 2.44 | chain: x86_64-linux-gnu
+# Live API check: https://distcc.echse-net.eu/api/api.php/chains
+#
+# Setup:
+# 1. Generate a WireGuard config in the Echse-Net dashboard.
+# 2. In GitLab CI/CD Variables:
+#    - Add ECHSE_WG_CONF as a "File" type variable (protected/masked as needed).
+#    - Add ECHSE_DISTCC_HOSTS as a regular variable.
+# 3. For Docker-based self-hosted runners, add `cap_add = ["NET_ADMIN"]`
+#    in the runner's config.toml.
+
+stages:
+  - build
+
+build_cpp_wireguard:
+  stage: build
+  image: debian:trixie
+  variables:
+    DISTCC_HOSTS: $ECHSE_DISTCC_HOSTS
+    # Set to "0" during initial testing to confirm remote compilation
+    DISTCC_FALLBACK: "1"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends
+        build-essential
+        ca-certificates
+        cmake
+        curl
+        distcc
+        iproute2
+        jq
+        ninja-build
+        wireguard-tools
+    - chmod +x scripts/check-chains.sh
+    - ./scripts/check-chains.sh --chain x86_64-linux-gnu --gcc 14
+    - mkdir -p /etc/wireguard
+    - cp "$ECHSE_WG_CONF" /etc/wireguard/wg0.conf
+    # Remove DNS directive if present to avoid overriding the container resolver
+    - sed -i '/^DNS/d' /etc/wireguard/wg0.conf
+    - chmod 600 /etc/wireguard/wg0.conf
+    - wg-quick up wg0
+    - wg show
+    - x86_64-linux-gnu-gcc --version
+    - distcc --show-hosts
+  script:
+    - cmake -S sample-project -B build -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_COMPILER=x86_64-linux-gnu-gcc
+        -DCMAKE_CXX_COMPILER=x86_64-linux-gnu-g++
+        -DCMAKE_C_COMPILER_LAUNCHER=distcc
+        -DCMAKE_CXX_COMPILER_LAUNCHER=distcc
+    - cmake --build build -j 16
+    - ./build/echse_sample
+  after_script:
+    - wg-quick down wg0 || true
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 day

@@ -1,0 +1,48 @@
+# GitLab CI example using Static IP Whitelisting (Debian 13 / GCC 14)
+# Ideal for self-hosted GitLab Runners with a fixed public IP address.
+#
+# Matches the Echse-Net production toolchain:
+#   OS: Debian 13 | Arch: x86_64 | GCC 14 | glibc 2.41 | binutils 2.44 | chain: x86_64-linux-gnu
+# Live API check: https://distcc.echse-net.eu/api/api.php/chains
+#
+# Setup:
+# 1. Authorize your runner's public IP in the Echse-Net dashboard
+#    (verified automatically via /.well-known/distcc-verify.txt).
+# 2. Add the CI/CD variable ECHSE_DISTCC_HOSTS in GitLab Project Settings.
+
+stages:
+  - build
+
+build_cpp_whitelist:
+  stage: build
+  image: debian:trixie
+  variables:
+    DISTCC_HOSTS: $ECHSE_DISTCC_HOSTS
+    # Set to "0" during initial testing to confirm remote compilation
+    DISTCC_FALLBACK: "1"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends
+        build-essential
+        ca-certificates
+        cmake
+        curl
+        distcc
+        jq
+        ninja-build
+    - chmod +x scripts/check-chains.sh
+    - ./scripts/check-chains.sh --chain x86_64-linux-gnu --gcc 14
+    - x86_64-linux-gnu-gcc --version
+    - distcc --show-hosts
+  script:
+    - cmake -S sample-project -B build -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_COMPILER=x86_64-linux-gnu-gcc
+        -DCMAKE_CXX_COMPILER=x86_64-linux-gnu-g++
+        -DCMAKE_C_COMPILER_LAUNCHER=distcc
+        -DCMAKE_CXX_COMPILER_LAUNCHER=distcc
+    - cmake --build build -j 16
+    - ./build/echse_sample
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 day

@@ -1,0 +1,6 @@
+build/
+*.o
+*.exe
+*.conf
+wg0.conf
+.DS_Store
